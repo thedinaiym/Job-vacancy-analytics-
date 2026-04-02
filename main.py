@@ -65,7 +65,8 @@ div[data-testid="stDataFrame"] { background:#1a1d27 !important; }
 </style>
 """, unsafe_allow_html=True)
 
-USD_TO_KGS = 87
+USD_TO_KGS = 87    # 1 USD  → KGS
+KZT_TO_KGS = 0.19 # 1 KZT  → KGS  (1 KGS ≈ 5.3 KZT)
 
 # ── keyword taxonomy ─────────────────────────────────────────────────────────
 KEYWORD_MAP = {
@@ -110,16 +111,23 @@ def load_data() -> pd.DataFrame:
     # нормализация
     df["salary_from"] = pd.to_numeric(df["salary_from"], errors="coerce")
     df["salary_to"]   = pd.to_numeric(df["salary_to"],   errors="coerce")
-    df["currency"]    = df["currency"].fillna("KGS").str.upper()
+    df["currency"]    = df["currency"].fillna("KGS").str.upper().str.strip()
+    # KZT / тенге → считать как KZT
+    df["currency"] = df["currency"].replace({"KZT": "KZT", "ТЕНГЕ": "KZT", "TENGE": "KZT"})
 
-    # конвертация в KGS
-    mask_usd = df["currency"] == "USD"
+    # конвертация всего в KGS
     df["salary_kgs_from"] = df["salary_from"].copy()
     df["salary_kgs_to"]   = df["salary_to"].copy()
+
+    mask_usd = df["currency"] == "USD"
+    mask_kzt = df["currency"] == "KZT"
+
     df.loc[mask_usd, "salary_kgs_from"] = df.loc[mask_usd, "salary_from"] * USD_TO_KGS
     df.loc[mask_usd, "salary_kgs_to"]   = df.loc[mask_usd, "salary_to"]   * USD_TO_KGS
+    df.loc[mask_kzt, "salary_kgs_from"] = df.loc[mask_kzt, "salary_from"] * KZT_TO_KGS
+    df.loc[mask_kzt, "salary_kgs_to"]   = df.loc[mask_kzt, "salary_to"]   * KZT_TO_KGS
 
-    df["salary_kgs_to"] = df["salary_kgs_to"].fillna(df["salary_kgs_from"])
+    df["salary_kgs_to"]  = df["salary_kgs_to"].fillna(df["salary_kgs_from"])
     df["salary_kgs_mid"] = (df["salary_kgs_from"] + df["salary_kgs_to"]) / 2
     df["salary_usd_mid"] = df["salary_kgs_mid"] / USD_TO_KGS
 
@@ -156,10 +164,10 @@ with st.sidebar:
         format="%d KGS",
     )
 
-    currency_view = st.radio("Валюта отображения", ["KGS", "USD"], horizontal=True)
+    currency_view = st.radio("Валюта отображения", ["KGS (сом)", "USD"], horizontal=True)
     show_desc     = st.checkbox("Показывать описание вакансий", value=False)
     st.markdown("---")
-    st.markdown(f'<span style="color:#6b7280;font-size:.75rem">1 USD ≈ {USD_TO_KGS} KGS</span>', unsafe_allow_html=True)
+    st.markdown(f'<span style="color:#6b7280;font-size:.75rem">1 USD ≈ {USD_TO_KGS} KGS · 1 KZT ≈ {KZT_TO_KGS} KGS</span>', unsafe_allow_html=True)
     if st.button("🔄 Обновить данные"):
         st.cache_data.clear()
         st.rerun()
@@ -175,9 +183,9 @@ if sel_company:
 df_f    = df[mask].copy()
 df_kw_f = df_f.explode("keywords")
 
-sal_col   = "salary_kgs_mid" if currency_view == "KGS" else "salary_usd_mid"
-sal_label = "KGS / мес" if currency_view == "KGS" else "USD / мес"
-fmt_sal   = (lambda v: f"{v:,.0f} ₸") if currency_view == "KGS" else (lambda v: f"${v:,.0f}")
+sal_col   = "salary_kgs_mid" if currency_view == "KGS (сом)" else "salary_usd_mid"
+sal_label = "KGS / мес" if currency_view == "KGS (сом)" else "USD / мес"
+fmt_sal   = (lambda v: f"{v:,.0f} с") if currency_view == "KGS (сом)" else (lambda v: f"${v:,.0f}")
 
 DARK    = "#0d0f14"
 BG_CARD = "#1a1d27"
@@ -211,15 +219,19 @@ def kpi(col, value, label):
         <div class="metric-label">{label}</div></div>""", unsafe_allow_html=True)
 
 med = df_f[sal_col].median() if len(df_f) else 0
-top_kw = df_kw_f["keywords"].value_counts().idxmax() if len(df_kw_f) else "—"
+# топ навык — исключаем "Другое"
+kw_counts_no_other = df_kw_f[df_kw_f["keywords"] != "Другое"]["keywords"].value_counts()
+top_kw = kw_counts_no_other.idxmax() if len(kw_counts_no_other) else "—"
 rem_pct = int(100 * (df_f["type"] == "remote").sum() / max(len(df_f), 1))
+max_sal = df_f[sal_col].dropna().max() if len(df_f) else 0
+max_sal_str = fmt_sal(max_sal) if max_sal else "—"
 
 kpi(c1, len(df_f), "вакансий")
 kpi(c2, df_f["company"].nunique(), "компаний")
 kpi(c3, f"{rem_pct}%", "удалённо")
 kpi(c4, fmt_sal(med), "медиана")
 kpi(c5, top_kw, "топ навык")
-kpi(c6, int(df["salary_kgs_mid"].dropna().max() / USD_TO_KGS), "макс USD")
+kpi(c6, max_sal_str, "максимум")
 
 st.markdown("<br>", unsafe_allow_html=True)
 
@@ -412,5 +424,5 @@ for _, row in df_tbl_sorted.iterrows():
 st.markdown(f"""
 <div style="text-align:center;color:#374151;font-size:.75rem;margin-top:32px;
             font-family:'JetBrains Mono',monospace">
-  devkg.com/ru/jobs · {len(df)} вакансий · 1 USD ≈ {USD_TO_KGS} KGS
+  devkg.com/ru/jobs · {len(df)} вакансий · 1 USD ≈ {USD_TO_KGS} KGS · 1 KZT ≈ {KZT_TO_KGS} KGS
 </div>""", unsafe_allow_html=True)
